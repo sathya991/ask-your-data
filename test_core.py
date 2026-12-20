@@ -6,7 +6,7 @@ import pytest
 import core
 from eval_bank import BANK
 
-DB = "chinook.db"
+DB = "erp.db"
 
 
 @pytest.fixture(scope="module")
@@ -36,9 +36,9 @@ def test_perfect_model_scores_100(conn):
 
 
 @pytest.mark.parametrize("sql", [
-    "DELETE FROM Customer", "DROP TABLE Customer", "UPDATE Track SET Name='x'",
-    "SELECT 1; DROP TABLE Album", "PRAGMA table_info(Customer)", "ATTACH 'x.db' AS x",
-    "INSERT INTO Genre VALUES (99,'x')",
+    "DELETE FROM CUST_MST", "DROP TABLE CUST_MST", "UPDATE MAT_MST SET MAT_DESC='x'",
+    "SELECT 1; DROP TABLE ALB_MST", "PRAGMA table_info(CUST_MST)", "ATTACH 'x.db' AS x",
+    "INSERT INTO GNR_MST VALUES (99,'x')",
 ])
 def test_writes_are_blocked(conn, sql):
     with pytest.raises((core.UnsafeSQL, sqlite3.Error)):
@@ -47,7 +47,7 @@ def test_writes_are_blocked(conn, sql):
 
 def test_connection_is_read_only_even_if_check_bypassed(conn):
     with pytest.raises(sqlite3.Error):
-        conn.execute("DELETE FROM Genre")
+        conn.execute("DELETE FROM GNR_MST")
 
 
 def test_retry_feeds_error_back(conn):
@@ -56,16 +56,16 @@ def test_retry_feeds_error_back(conn):
     def llm(prompt):
         calls.append(prompt)
         if len(calls) == 1:
-            return "```sql\nSELECT COUNT(*) FROM Customers\n```"  # wrong table name
+            return "```sql\nSELECT COUNT(*) FROM CUSTOMERS\n```"  # wrong table name
         assert "no such table" in prompt
-        return "```sql\nSELECT COUNT(*) FROM Customer\n```"
+        return "```sql\nSELECT COUNT(*) FROM CUST_MST\n```"
 
     a = core.answer("How many customers?", conn, llm, "hardened")
     assert a.error is None and a.rows == [(59,)] and a.attempts == 2
 
 
 def test_baseline_does_not_retry(conn):
-    a = core.answer("How many customers?", conn, lambda p: "SELECT COUNT(*) FROM Customers", "baseline")
+    a = core.answer("How many customers?", conn, lambda p: "SELECT COUNT(*) FROM CUSTOMERS", "baseline")
     assert a.error and a.attempts == 1
 
 
@@ -75,3 +75,16 @@ def test_match_tolerates_extra_columns_order_and_split_names():
     assert core.results_match(gold, pred)
     assert not core.results_match(gold, [("Helena", "Holý", 1)])
     assert core.results_match([(523.06,)], [("523.0600000001",)])
+
+
+def test_match_accepts_concatenated_name_and_fy_and_month_formats():
+    assert core.results_match([("Jane", "Peacock"), ("Steve", "Johnson")], [("Steve Johnson",), ("Jane Peacock",)])
+    assert core.results_match([(2012, 10.5)], [("FY2012", 10.5)])
+    assert core.results_match([("2013-11",)], [(201311,)])
+
+
+def test_naive_revenue_differs_from_net_revenue(conn):
+    # the trap the evaluation is built around: summing NET_AMT ignores credit notes
+    _, naive = core.run_sql(conn, "SELECT ROUND(SUM(NET_AMT), 2) FROM SO_HDR")
+    _, net = core.run_sql(conn, BANK[4]["sql"])
+    assert not core.results_match(net, naive)

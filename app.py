@@ -10,7 +10,7 @@ import streamlit as st
 import core
 from eval_bank import BANK
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "chinook.db")
+DB_PATH = os.path.join(os.path.dirname(__file__), "erp.db")
 SESSION_QUESTION_LIMIT = 25
 DAILY_QUESTION_LIMIT = 400
 
@@ -37,7 +37,7 @@ def get_conn():
 def shared_state():
     # Shared across all visitors of this deployment: a daily cap that protects
     # the API key, and the last evaluation run so every visitor can see it.
-    return {"day": date.today(), "count": 0, "eval": {}, "v": 2}
+    return {"day": date.today(), "count": 0, "eval": {}, "v": 3}
 
 
 @st.cache_data(show_spinner=False, max_entries=500)
@@ -75,8 +75,9 @@ def auto_chart(df: pd.DataFrame):
 
 st.title("🔎 Ask Your Data")
 st.caption(
-    "Ask a question in plain English about a sample music-store business (customers, invoices, "
-    "tracks, staff). Claude writes the SQL, it runs read-only, and you get the table and a chart. "
+    "Ask a question in plain English about a music store's sales system, stored the way ERP systems "
+    "store it: cryptic table names, country and role codes, integer dates, credit notes and a fiscal "
+    "year starting in April. Claude writes the SQL, it runs read-only, and you get the table and a chart. "
     "Built by Sathya Srivatsav Gadiyaram as a portfolio demo."
 )
 
@@ -88,17 +89,17 @@ tab_ask, tab_eval, tab_how = st.tabs(["Ask a question", "Accuracy evaluation", "
 
 with tab_ask:
     examples = [
+        "Show revenue by fiscal year.",
         "Who are our top 5 customers by total spend?",
-        "Show total revenue by year.",
-        "Which sales support agent generated the most revenue?",
-        "How many tracks have never been sold?",
+        "What percentage of invoiced revenue was refunded?",
+        "Which 3 countries bring in the most revenue?",
     ]
     st.write("Try one:")
     cols = st.columns(len(examples))
     for c, ex in zip(cols, examples):
         if c.button(ex, width="stretch"):
             st.session_state["q"] = ex
-    q = st.text_input("Your question", key="q", placeholder="e.g. Which genre sold the most units in 2012?")
+    q = st.text_input("Your question", key="q", placeholder="e.g. Which genre sold the most units in fiscal year 2012?")
     st.session_state.setdefault("asked", 0)
     if q:
         if st.session_state["asked"] >= SESSION_QUESTION_LIMIT:
@@ -136,9 +137,9 @@ with tab_eval:
         "questions and the same model:"
     )
     st.markdown(
-        "- **Baseline**: raw table definitions only, one attempt.\n"
-        "- **Hardened**: schema notes with business definitions, worked examples, a pre-flight check "
-        "(EXPLAIN), and up to 2 retries that feed the database error back to the model."
+        "- **Baseline**: raw table definitions only (what you get by pointing a model at the database), one attempt.\n"
+        "- **Hardened**: schema notes with business rules (credit notes, fiscal year, codes), worked examples, "
+        "a pre-flight check (EXPLAIN), and up to 2 retries that feed the database error back to the model."
     )
     state = shared_state()
     key = MODEL
@@ -204,9 +205,10 @@ with tab_how:
     st.markdown(
         """
 **Pipeline (hardened mode)**
-1. The question goes to Claude with schema notes: what each table means, how tables join, and
-   business definitions (what "revenue", "units sold" and a person's "name" mean here).
-2. A few worked examples show the house style (dates via `strftime`, rounding, top-N with `LIMIT`).
+1. The question goes to Claude with schema notes: what each cryptic table and column means, how
+   tables join, which code tables to use, and the business rules: revenue is invoices minus credit
+   notes (stored as positive amounts), and the fiscal year starts on 1 April.
+2. A few worked examples show the house style (integer YYYYMMDD dates, rounding, top-N with `LIMIT`).
 3. The SQL is checked before it runs: one statement, `SELECT`/`WITH` only, and `EXPLAIN` must compile it.
 4. If it fails, the exact database error goes back to the model for up to 2 retries.
 5. It runs on a **read-only** connection with an authorizer that denies anything but reads,
@@ -221,4 +223,5 @@ per-customer data isolation, logging every question with its SQL and result for 
 the question bank from real user questions.
 """
     )
-    st.caption("Sample data: the open Chinook database (fictional music store).")
+    st.caption("Data: the open Chinook sample database (a fictional music store), reshaped into an "
+               "ERP-style schema with credit notes added by `build_db.py`.")

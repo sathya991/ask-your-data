@@ -87,50 +87,52 @@ def explain(conn: sqlite3.Connection, sql: str) -> None:
 # --------------------------------------------------------------------------
 
 SCHEMA_NOTES = """\
-Database: a digital music store (SQLite). Tables and what they mean:
+Database: the sales system of a digital music store (SQLite, ERP-style names). Tables:
 
-Customer(CustomerId, FirstName, LastName, Company, City, State, Country, Email, SupportRepId)
-  - SupportRepId -> Employee.EmployeeId (the sales support agent who looks after the customer)
-Employee(EmployeeId, FirstName, LastName, Title, ReportsTo, HireDate, City, Country)
-  - ReportsTo -> Employee.EmployeeId (manager). Titles include 'General Manager',
-    'Sales Manager', 'Sales Support Agent', 'IT Manager', 'IT Staff'.
-Invoice(InvoiceId, CustomerId, InvoiceDate, BillingCity, BillingCountry, Total)
-  - One row per order. Total is the order value in USD.
-InvoiceLine(InvoiceLineId, InvoiceId, TrackId, UnitPrice, Quantity)
-  - One row per track sold on an invoice. Line value = UnitPrice * Quantity.
-Track(TrackId, Name, AlbumId, MediaTypeId, GenreId, Composer, Milliseconds, Bytes, UnitPrice)
-Album(AlbumId, Title, ArtistId)    Artist(ArtistId, Name)
-Genre(GenreId, Name)               MediaType(MediaTypeId, Name)
-Playlist(PlaylistId, Name)         PlaylistTrack(PlaylistId, TrackId)
+SO_HDR(DOC_NO, DOC_TYP, REF_DOC_NO, CUST_ID, DOC_DT, BILL_CNTRY_CD, NET_AMT)  - sales document headers
+  - DOC_TYP: 'INV' = invoice, 'CRN' = credit note (a refund of invoice REF_DOC_NO).
+  - NET_AMT is ALWAYS POSITIVE, including on credit notes.
+SO_LN(DOC_NO, LN_NO, MAT_ID, QTY, UNIT_PRC)  - document lines; QTY is always positive too.
+CUST_MST(CUST_ID, FST_NM, LST_NM, CO_NM, CITY, CNTRY_CD, REP_EMP_ID)  - customers
+  - REP_EMP_ID -> EMP_MST.EMP_ID (the sales support agent who looks after the customer)
+EMP_MST(EMP_ID, FST_NM, LST_NM, ROLE_CD, MGR_EMP_ID, HIRE_DT, CNTRY_CD)  - employees
+  - MGR_EMP_ID -> EMP_MST.EMP_ID (their manager)
+ROLE_MST(ROLE_CD, ROLE_DESC)  - GM General Manager, SM Sales Manager, SSA Sales Support Agent,
+                                ITM IT Manager, ITS IT Staff
+CNTRY_MST(CNTRY_CD, CNTRY_NM)  - ISO country codes -> names (e.g. 'US' -> 'USA', 'DE' -> 'Germany')
+MAT_MST(MAT_ID, MAT_DESC, ALB_ID, GNR_CD, DUR_MS, LIST_PRC)  - materials = tracks
+ALB_MST(ALB_ID, ALB_TTL, ART_ID)   ART_MST(ART_ID, ART_NM)   GNR_MST(GNR_CD, GNR_DESC)
 
-Business definitions:
-  - "revenue" / "sales" / "spend" for customers, countries or time periods = SUM(Invoice.Total).
-  - Revenue for tracks, albums, artists or genres = SUM(InvoiceLine.UnitPrice * InvoiceLine.Quantity).
-  - "units sold" = SUM(InvoiceLine.Quantity).
-  - Use BillingCountry for revenue by country; Customer.Country for where customers live.
-  - A customer's or employee's "name" = FirstName || ' ' || LastName.
+Business rules:
+  - Revenue / sales / spend = invoices MINUS credit notes:
+      SUM(CASE WHEN DOC_TYP = 'CRN' THEN -NET_AMT ELSE NET_AMT END)
+    Line-level revenue = SUM((CASE WHEN DOC_TYP = 'CRN' THEN -QTY ELSE QTY END) * UNIT_PRC); units sold likewise.
+  - "Invoices" means DOC_TYP = 'INV' only. "Refunds" / "credit notes" means DOC_TYP = 'CRN'.
+  - The fiscal year starts on 1 April: fiscal year 2012 = 20120401 to 20130331.
+    Fiscal year of a date: CASE WHEN (DOC_DT / 100) % 100 >= 4 THEN DOC_DT / 10000 ELSE DOC_DT / 10000 - 1 END.
+  - Show people as FST_NM || ' ' || LST_NM, countries by CNTRY_NM (join CNTRY_MST), genres by GNR_DESC.
+  - Revenue by country uses BILL_CNTRY_CD; where customers are based uses CUST_MST.CNTRY_CD.
 
 SQLite rules:
-  - InvoiceDate is text 'YYYY-MM-DD HH:MM:SS'. Filter years with strftime('%Y', InvoiceDate) = '2012'
-    and months with strftime('%Y-%m', InvoiceDate) = '2011-03'.
-  - Track length is in milliseconds; minutes = Milliseconds / 60000.0.
+  - Dates (DOC_DT, HIRE_DT) are INTEGERS YYYYMMDD. Filter ranges with BETWEEN, e.g. 2012 = BETWEEN 20120101 AND 20121231.
+    Month label: substr(DOC_DT, 1, 4) || '-' || substr(DOC_DT, 5, 2).
   - Round money to 2 decimals. "Top N" questions need ORDER BY ... DESC LIMIT N.
-  - "Never sold" means no matching InvoiceLine row (use NOT IN / NOT EXISTS / LEFT JOIN ... IS NULL).
 """
 
 EXAMPLES = """\
-Q: How many albums does each artist have? Show the top 3.
-SQL: SELECT ar.Name, COUNT(*) AS albums FROM Album al JOIN Artist ar ON ar.ArtistId = al.ArtistId
-     GROUP BY ar.ArtistId ORDER BY albums DESC LIMIT 3
+Q: What was revenue per month in calendar year 2010?
+SQL: SELECT substr(h.DOC_DT, 1, 4) || '-' || substr(h.DOC_DT, 5, 2) AS month,
+            ROUND(SUM(CASE WHEN h.DOC_TYP = 'CRN' THEN -h.NET_AMT ELSE h.NET_AMT END), 2) AS revenue
+     FROM SO_HDR h WHERE h.DOC_DT BETWEEN 20100101 AND 20101231 GROUP BY month ORDER BY month
 
-Q: What was revenue per month in 2010?
-SQL: SELECT strftime('%Y-%m', InvoiceDate) AS month, ROUND(SUM(Total), 2) AS revenue
-     FROM Invoice WHERE strftime('%Y', InvoiceDate) = '2010' GROUP BY month ORDER BY month
+Q: Which customers in Canada have spent more than $35?
+SQL: SELECT c.FST_NM || ' ' || c.LST_NM AS customer,
+            ROUND(SUM(CASE WHEN h.DOC_TYP = 'CRN' THEN -h.NET_AMT ELSE h.NET_AMT END), 2) AS spend
+     FROM CUST_MST c JOIN SO_HDR h ON h.CUST_ID = c.CUST_ID JOIN CNTRY_MST k ON k.CNTRY_CD = c.CNTRY_CD
+     WHERE k.CNTRY_NM = 'Canada' GROUP BY c.CUST_ID HAVING spend > 35
 
-Q: Which customers in Brazil have spent more than $35?
-SQL: SELECT c.FirstName || ' ' || c.LastName AS customer, ROUND(SUM(i.Total), 2) AS spend
-     FROM Customer c JOIN Invoice i ON i.CustomerId = c.CustomerId WHERE c.Country = 'Brazil'
-     GROUP BY c.CustomerId HAVING SUM(i.Total) > 35
+Q: How many credit notes were issued in fiscal year 2010?
+SQL: SELECT COUNT(*) FROM SO_HDR WHERE DOC_TYP = 'CRN' AND DOC_DT BETWEEN 20100401 AND 20110331
 """
 
 INSTRUCTIONS = (
@@ -207,9 +209,15 @@ def answer(question: str, conn: sqlite3.Connection, llm: LLM, mode: str = "harde
 def _norm(v):
     if v is None:
         return None
-    if isinstance(v, (int, float)):
-        return round(float(v), 2)
+    if isinstance(v, float):
+        return round(v, 2)
     s = str(v).strip()
+    m = re.fullmatch(r"(?i)fy\s*-?\s*(\d{4})", s)          # "FY2012" -> 2012
+    if m:
+        return float(m.group(1))
+    m = re.fullmatch(r"(\d{4})(\d{2})", s)                  # "201311" -> "2013-11"
+    if m and 1 <= int(m.group(2)) <= 12:
+        return f"{m.group(1)}-{m.group(2)}"
     try:
         return round(float(s), 2)
     except ValueError:
@@ -239,6 +247,11 @@ def results_match(gold_rows, pred_rows) -> bool:
         for j in range(len(p_cols)):
             if i != j and all(isinstance(x, str) for x in p_cols[i] + p_cols[j]):
                 cands.append([f"{a} {b}" for a, b in zip(p_cols[i], p_cols[j])])
+    # a gold "first, last" pair may come back as one "first last" column
+    if len(g_cols) == 2 and all(isinstance(x, str) for x in g_cols[0] + g_cols[1]):
+        joined = [[f"{a} {b}" for a, b in zip(g_cols[0], g_cols[1])]]
+        if results_match([tuple(r) for r in zip(*joined)], pred_rows):
+            return True
     # each gold column must appear in the prediction; check row-wise alignment too
     chosen = []
     for g in g_cols:
