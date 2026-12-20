@@ -29,8 +29,13 @@ MODEL = (secret("ANTHROPIC_MODEL") or "claude-haiku-5-5").strip()
 
 
 @st.cache_resource
+def _conn_for(path: str):
+    return core.connect(path)
+
+
 def get_conn():
-    return core.connect(DB_PATH)
+    # keyed by path, so a new database file never reuses a stale connection
+    return _conn_for(DB_PATH)
 
 
 @st.cache_resource
@@ -41,7 +46,7 @@ def shared_state():
 
 
 @st.cache_data(show_spinner=False, max_entries=500)
-def cached_answer(question: str, mode: str, model: str):
+def cached_answer(question: str, mode: str, model: str, db: str = DB_PATH):
     a = core.answer(question, get_conn(), core.claude_llm(API_KEY, model), mode)
     return a.sql, a.cols, a.rows, a.error, a.attempts, a.seconds
 
