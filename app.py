@@ -37,7 +37,7 @@ def get_conn():
 def shared_state():
     # Shared across all visitors of this deployment: a daily cap that protects
     # the API key, and the last evaluation run so every visitor can see it.
-    return {"day": date.today(), "count": 0, "eval": {}}
+    return {"day": date.today(), "count": 0, "eval": {}, "v": 2}
 
 
 @st.cache_data(show_spinner=False, max_entries=500)
@@ -166,9 +166,14 @@ with tab_eval:
                                             ok=False, sql="", error=f"{type(e).__name__}: {e}",
                                             attempts=0, seconds=0))
                     bar.progress((n + 1) / total)
-                state["eval"][key] = {"when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
-                                      "results": results}
-                st.rerun()
+                api_failures = sum(1 for r in results if r["attempts"] == 0)
+                if api_failures > len(results) // 2:
+                    st.error(f"{api_failures} of {len(results)} model calls failed, so this run wasn't saved. "
+                             f"First error: {next(r['error'] for r in results if r['attempts'] == 0)}")
+                else:
+                    state["eval"][key] = {"when": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+                                          "results": results}
+                    st.rerun()
     else:
         run = state["eval"][key]
         df = pd.DataFrame(run["results"])
@@ -188,6 +193,9 @@ with tab_eval:
         wide = df.pivot_table(index=["id", "cat", "q"], columns="mode", values="ok", aggfunc="first")
         wide = wide.reindex(columns=["baseline", "hardened"]).replace({True: "✅", False: "❌"}).reset_index()
         st.dataframe(wide, width="stretch", hide_index=True)
+        if st.button("Re-run evaluation"):
+            del state["eval"][key]
+            st.rerun()
         with st.expander("Generated SQL and errors"):
             st.dataframe(df[["mode", "id", "q", "ok", "attempts", "seconds", "sql", "error"]],
                          width="stretch", hide_index=True)
