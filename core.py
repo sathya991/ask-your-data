@@ -262,7 +262,7 @@ def claude_llm(api_key: str, model: str) -> LLM:
 
     def call(prompt: str) -> str:
         msg = client.messages.create(
-            model=model, max_tokens=600, temperature=0,
+            model=model, max_tokens=600,
             messages=[{"role": "user", "content": prompt}],
         )
         return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")

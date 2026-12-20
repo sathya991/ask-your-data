@@ -24,8 +24,8 @@ def secret(name, default=None):
         return os.environ.get(name, default)
 
 
-API_KEY = secret("ANTHROPIC_API_KEY")
-MODEL = secret("ANTHROPIC_MODEL", "claude-haiku-5-5")
+API_KEY = (secret("ANTHROPIC_API_KEY") or "").strip()
+MODEL = (secret("ANTHROPIC_MODEL") or "claude-haiku-5-5").strip()
 
 
 @st.cache_resource
@@ -107,8 +107,12 @@ with tab_ask:
             st.warning("This demo has reached its daily question limit. Please try again tomorrow.")
         else:
             st.session_state["asked"] += 1
-            with st.spinner("Writing and running SQL…"):
-                sql, cols_, rows, err, attempts, secs = cached_answer(q.strip(), "hardened", MODEL)
+            try:
+                with st.spinner("Writing and running SQL…"):
+                    sql, cols_, rows, err, attempts, secs = cached_answer(q.strip(), "hardened", MODEL)
+            except Exception as e:
+                st.error(f"The model call failed ({type(e).__name__}): {e}")
+                st.stop()
             st.code(sql or "(no SQL)", language="sql")
             meta = f"{secs:.1f}s"
             if attempts > 1:
